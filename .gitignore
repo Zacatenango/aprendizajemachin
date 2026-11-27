@@ -4,3 +4,5 @@ lib/
 lib64/
 pyvenv.cfg
 .env
+src/PROFINAL/buzonqr_reportes.csv
+src/PROFINAL/temas_playcity.py
