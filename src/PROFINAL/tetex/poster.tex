@@ -1,0 +1,128 @@
+% Poster -- compile with: pdflatex poster.tex   (in the folder that contains figs/)
+% Also works on Overleaf: upload poster.tex + the figs/ folder.
+% Red [..] = fill in from your notebook, then delete the red.
+\documentclass[25pt, a0paper, portrait, margin=0mm, innermargin=15mm, blockverticalspace=15mm, colspace=15mm]{tikzposter}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,graphicx,booktabs,amsmath}
+\graphicspath{{figs/}{../figs/}}
+\newcommand{\fillin}[1]{\textcolor{red}{[#1]}}
+
+\definecolor{deep}{HTML}{0F3D3E}
+\definecolor{teal}{HTML}{0F7C7A}
+\definecolor{tint}{HTML}{EEF4F3}
+\definecolor{orange}{HTML}{E07A2F}
+\definecolorstyle{Buzon}{
+  \definecolor{colorOne}{named}{deep}\definecolor{colorTwo}{named}{teal}\definecolor{colorThree}{named}{orange}
+}{
+  \colorlet{backgroundcolor}{white}\colorlet{framecolor}{white}
+  \colorlet{titlefgcolor}{white}\colorlet{titlebgcolor}{colorOne}
+  \colorlet{blocktitlebgcolor}{colorTwo}\colorlet{blocktitlefgcolor}{white}
+  \colorlet{blockbodybgcolor}{tint}\colorlet{blockbodyfgcolor}{black}
+  \colorlet{innerblocktitlebgcolor}{white}\colorlet{innerblocktitlefgcolor}{black}
+  \colorlet{innerblockbodybgcolor}{white}\colorlet{innerblockbodyfgcolor}{black}
+  \colorlet{notefgcolor}{black}\colorlet{notebgcolor}{white}\colorlet{notefrcolor}{white}
+}
+\usetheme{Default}\useblockstyle{Default}\usetitlestyle{Filled}\usecolorstyle{Buzon}
+
+\newcommand{\bignum}[2]{\begin{minipage}[t]{0.3\linewidth}\centering
+  {\fontsize{90}{100}\selectfont\bfseries\color{teal}#1}\\[4mm]{\small #2}\end{minipage}}
+
+\title{Classifying Customer Reports Automatically}
+\author{Acoyani Garrido Sandoval \quad$\cdot$\quad Modelado Predictivo, Final Project}
+\institute{BuzónQR $\cdot$ 668 real reports from a gaming-venue client $\cdot$ client's 5 business categories}
+
+\begin{document}
+\maketitle[width=0.96\paperwidth]
+
+\begin{columns}
+\column{0.5}
+\block{The problem}{
+Customers pick the topic of their own reports, and they often pick it wrong. The client wants \textbf{AI to assign the category instead}.
+
+\vspace{6mm}
+\textbf{Task:} supervised multiclass classification of the report's text (title + description) into the client's own business hierarchy. The 31 fine topics were collapsed into \textbf{5 categories}, because most fine topics had only about 7 reports.
+
+\vspace{8mm}
+\centering
+\begin{tabular}{lr}\toprule
+Category & Reports\\\midrule
+Terminales de juego (machines) & 299\\
+Amabilidad del personal (staff) & 178\\
+Alimentos y bebidas (food) & 83\\
+Instalaciones y servicios (venue) & 68\\
+Promociones (promotions) & 40\\\bottomrule
+\end{tabular}
+}
+
+\block{Data quality and cleaning}{
+\includegraphics[width=\linewidth]{01_quality_and_classes.png}
+\begin{itemize}
+\item \textbf{Missing values}: an empty description falls back to the title, so no report is lost.
+\item \textbf{Outliers}: the IQR rule on text length flags 48 long reports (over 226 words). They are kept, since a long complaint is valid data.
+\item \textbf{Imbalance}: stratified splits, macro-F1 and balanced class weights.
+\end{itemize}
+}
+
+\block{From text to numbers}{
+\begin{enumerate}
+\item \textbf{TF-IDF}: one column per word or word pair. A word scores high when it is frequent in this report but rare overall. Accents and Spanish stopwords are removed.
+\item \textbf{TruncatedSVD}: PCA for sparse text, 50--200 components, used for LDA.
+\item \textbf{Scaling}: standardized length and attachment counts; report type one-hot encoded.
+\end{enumerate}
+All steps live inside a scikit-learn pipeline, so nothing leaks from the test data.
+}
+
+\block{Method}{
+\textbf{60/20/20 stratified split} (400/134/134).
+GridSearchCV with 5 folds, scored on \textbf{macro-F1}, on 7 models: logistic regression, LDA, SVC, MLP, decision tree, bagged trees, random forest.
+Validation picks the model; test is used once.
+
+\vspace{4mm}
+\textbf{Baseline} (always the largest class): accuracy 0.45, macro-F1 0.12.
+}
+
+\column{0.5}
+\block{Results: linear models win}{
+\includegraphics[width=\linewidth]{04_model_comparison.png}
+
+\centering\small
+\begin{tabular}{lccr}\toprule
+Model & Val.\ acc. & Val.\ macro-F1 & Fit (s)\\\midrule
+\textbf{SVC} & \textbf{0.739} & \textbf{0.677} & \textbf{1.2}\\
+Logistic Regression & 0.739 & 0.677 & 25.9\\
+Neural Network (MLP) & 0.739 & 0.635 & 44.8\\
+LDA (on SVD) & 0.716 & 0.606 & 5.8\\
+Random Forest & 0.701 & 0.507 & 9.8\\
+Bagged Trees & 0.642 & 0.461 & 3.7\\
+Decision Tree & 0.590 & 0.418 & 2.7\\\bottomrule
+\end{tabular}
+}
+
+\block{Selected model: SVC ($C=1$, balanced) on the test set}{
+\centering
+\bignum{0.69}{accuracy\\(baseline 0.45)}\hfill
+\bignum{0.58}{macro-F1\\(baseline 0.12)}\hfill
+\bignum{20$\times$}{faster to tune\\than logistic regression}
+
+\vspace{8mm}
+\includegraphics[width=0.62\linewidth]{05_confusion_matrix_test.png}
+
+\raggedright
+F1 per category: Terminales 0.77 $\cdot$ Amabilidad 0.71 $\cdot$ Instalaciones 0.69 $\cdot$ Alimentos 0.53 $\cdot$ \textcolor{orange}{\textbf{Promociones 0.20}} (only 8 test reports).
+}
+
+\block{Words that drive each category}{
+\includegraphics[width=\linewidth]{06_top_words.png}
+}
+
+\block{Conclusions}{
+\begin{itemize}
+\item On short, sparse text, \textbf{simple linear models beat trees}, because trees split on one word at a time. Bagging and random forest help (0.42 $\to$ 0.51) but cannot close the gap.
+\item The model is ready to \textbf{suggest} the category for the large classes, with human review. Promotions need more data.
+\item \textbf{Limits}: 668 reports, imbalance, noisy customer-chosen labels.
+\item \textbf{Next}: more labeled data, sentence embeddings, the 31 fine topics (thesis).
+\end{itemize}
+}
+\end{columns}
+\end{document}

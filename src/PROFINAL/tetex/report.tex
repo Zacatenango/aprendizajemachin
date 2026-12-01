@@ -1,0 +1,206 @@
+% Final Project report -- compile with: pdflatex report.tex  (twice), in the folder that contains figs/
+% Everything in RED (\fillin{...}) is a value to copy from your notebook output, then delete the red.
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,graphicx,booktabs,xcolor,float,caption,enumitem,hyperref}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\fillin}[1]{\textcolor{red}{[#1]}}
+\graphicspath{{figs/}{../figs/}}
+
+\title{Automatic Topic Classification of Customer Reports\\[2pt]\large Modelado Predictivo --- Final Project}
+\author{Acoyani Garrido Sandoval}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+BuzónQR is a QR-code suggestion-box platform. In it, customers of a gaming-venue client choose the topic of each report themselves, and the client now wants this manual selection replaced by an automatic classifier. Using 668 real reports, we predict the client's own business category (5 classes) from the report text. Seven models from the course were tuned with grid search and compared with stratified 60/20/20 splits. A support vector classifier was selected: on the untouched test set it reached \textbf{accuracy 0.69} and \textbf{macro-F1 0.58}, against 0.45 and 0.12 for the majority-class baseline.
+\end{abstract}
+
+%=====================================================================
+\section{Problem Definition}
+\paragraph{Problem identification.} In BuzónQR, each report (complaint, suggestion or compliment) is labeled by the customer with one of 31 topics. The labels are inconsistent and skewed toward a few topics, and the client (a chain of gaming venues) has asked to replace the manual selection with ``AI''. The project is directly applicable to my work and is the core of my thesis.
+
+\paragraph{Type of problem.} \textbf{Supervised multiclass classification}: given the text of a report, predict its business category.
+
+\paragraph{Dataset selection.} We use the platform's own historical reports for this client. They are the exact population the model will serve in production. The client gave written permission to use them; no personal data (name, e-mail, phone) was extracted.
+
+%=====================================================================
+\section{Dataset Description}
+\paragraph{Source.} Internal PostgreSQL database of the BuzónQR Django application (table \texttt{Reporte}), exported with the Django ORM. Test records and \emph{denuncias} (a separate, confidential flow) were excluded.
+
+\paragraph{Number of records.} 668 reports, 10 exported columns.
+
+\paragraph{Target variable.} The client's \emph{business category}, obtained by mapping each of the 31 fine topics to the client's own hierarchy (the one used in its dashboard GUI). The fine topics were not used as target: outside the top ten, they average about 7 reports each, which is too few to learn. \emph{Servicios} (24 reports) was merged into \emph{Instalaciones}, since both describe the venue. Table~\ref{tab:classes} shows the final classes.
+
+\begin{table}[H]\centering
+\caption{Target classes (final).}\label{tab:classes}
+\begin{tabular}{lrr}\toprule
+Category & Reports & Share\\\midrule
+Terminales de juego (gaming machines) & 299 & 44.8\%\\
+Amabilidad del personal (staff) & 178 & 26.6\%\\
+Alimentos y bebidas (food \& drinks) & 83 & 12.4\%\\
+Instalaciones y servicios (venue \& services) & 68 & 10.2\%\\
+Promociones (promotions) & 40 & 6.0\%\\\midrule
+Total & 668 & 100\%\\\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Features (predictors).}
+\begin{itemize}
+\item \texttt{titulo} + \texttt{descripcion}: free text written by the customer, combined into one field and converted with TF-IDF (Section~\ref{sec:prep}). This is the main predictor.
+\item \texttt{rubro}: report type (complaint / suggestion / compliment), one-hot encoded.
+\item \texttt{longitud\_texto}: number of words (derived), log-transformed and standardized.
+\item \texttt{n\_fotos}, \texttt{n\_documentos}: number of attached photos and documents.
+\item \texttt{autor\_anonimo}: whether the author chose to stay anonymous (0/1).
+\end{itemize}
+Excluded: identifiers, the author's personal data (privacy), the box ID (about 300 boxes, too sparse) and the timestamp (used only for EDA).
+
+\paragraph{Assumptions, limitations and scope.}
+\begin{itemize}
+\item \textbf{Small and imbalanced}: 668 reports; Promociones has only 40. This is why macro-F1 is the main metric and every split is stratified.
+\item \textbf{Noisy labels}: customers chose the topic themselves, so some labels are wrong. The model can be no more accurate than its labels.
+\item \textbf{Informal Spanish}: typos, slang, very short texts.
+\item \textbf{Assumption}: the text alone is enough to tell the category.
+\item \textbf{Scope}: one client and its 5 business categories; the 31 fine topics are left for future work (thesis).
+\end{itemize}
+
+%=====================================================================
+\section{Dataset Cleaning Process}\label{sec:prep}
+\subsection{Visual analysis and data-quality report}
+Figure~\ref{fig:quality} shows missing values and the class distribution. No column has missing values after export (an empty title is stored as an empty string), and there are 103 duplicated reports (same title and description). The classes are clearly imbalanced: the largest is 7.5 times the smallest.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{01_quality_and_classes.png}
+\caption{Missing values per column (left) and reports per category (right).}\label{fig:quality}
+\end{figure}
+
+Figure~\ref{fig:length} shows text length per category and report volume over time. Most reports are short, a median of 50 words, with a long tail of detailed complaints. Volume grows over time, from a handful of reports per month in late 2025 to 40--80 per month during 2026, with a peak of 78 in November 2026. A crosstab of category against report type shows that complaints dominate every category.
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{02_length_and_time.png}
+\caption{Words per report by category (left) and reports per month (right).}\label{fig:length}
+\end{figure}
+
+\subsection{Preprocessing techniques}
+\begin{itemize}
+\item \textbf{Missing values}: when the description is missing, we keep the title alone rather than delete the report. Only reports with essentially no text would be dropped; none were, so all 668 rows are kept.
+\item \textbf{Outliers}: IQR rule on text length (bounds $[-98, 226]$ words), which flags 48 reports. They are \emph{kept}: a long complaint is valid data, not an error. Their influence is limited by the log transform of length and by TF-IDF's sublinear term frequency.
+\item \textbf{Scaling / transformation}: text is converted with \textbf{TF-IDF}. Each word or word pair becomes a column, with a high value when the word is frequent in that report but rare across all reports. Accents and case are normalized, common Spanish words are removed, and terms in fewer than 2 reports or in over 90\% of them are dropped. This gives a vocabulary of 6{,}785 terms. Numeric features are standardized and the report type is one-hot encoded. Every transformation sits \emph{inside} a scikit-learn pipeline, so it is fitted only on training folds and the test data never leaks into it.
+\end{itemize}
+
+\subsection{Feature reduction}
+TF-IDF produces thousands of sparse columns for a few hundred reports. We apply \textbf{TruncatedSVD}, the equivalent of PCA for sparse text (Figure~\ref{fig:svd}). 50, 100 and 200 components keep 25\%, 41\% and 63\% of the variance. The reduced version is used for LDA, which needs dense data, and the number of components is tuned by grid search (200 was selected). The other models use the full TF-IDF matrix. Linear models and SVMs handle high-dimensional sparse data well, and regularization (C, alpha) controls overfitting.
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.55\linewidth]{03_svd_variance.png}
+\caption{Cumulative explained variance of TruncatedSVD on TF-IDF.}\label{fig:svd}
+\end{figure}
+
+%=====================================================================
+\section{Predictive Models}
+\subsection{Dataset splits}
+Stratified \textbf{60\% train / 20\% validation / 20\% test} (400 / 134 / 134 reports). Grid search runs a stratified 5-fold cross-validation \emph{inside} the training set. The validation set is used to choose among models. The test set is used once, at the end, for the chosen model.
+
+\textbf{Baseline}: always predicting the largest class (Terminales de juego) gives accuracy 0.448 and macro-F1 0.124.
+
+\textbf{Metric}: accuracy, as requested, plus \textbf{macro-F1} as the main criterion. Macro-F1 averages the F1 of each class with equal weight, so a model cannot score well by ignoring the small classes.
+
+\subsection{Model description}
+\begin{description}[style=nextline]
+\item[Logistic Regression] A linear model that outputs class probabilities. \emph{Pros}: fast, interpretable (word weights per class), strong on text. \emph{Cons}: linear boundaries only.
+\item[Linear Discriminant Analysis (on SVD)] Assumes Gaussian classes with a shared covariance. \emph{Pros}: simple, few hyperparameters, works on reduced data. \emph{Cons}: needs dense features, and its assumptions do not hold for text.
+\item[Support Vector Classifier] Finds the maximum-margin boundary, optionally through a kernel. \emph{Pros}: very effective in high-dimensional sparse spaces. \emph{Cons}: no native probabilities, and it scales poorly to very large datasets.
+\item[Neural Network (MLP)] Hidden layers of neurons with ReLU activations. \emph{Pros}: can learn nonlinear interactions. \emph{Cons}: needs more data, slower, black box.
+\item[Decision Tree] Recursive splits on one feature at a time. \emph{Pros}: interpretable. \emph{Cons}: overfits, and it splits on a single word at a time, which wastes sparse text data.
+\item[Bagged Trees] Averages many trees, each trained on a bootstrap sample. \emph{Pros}: reduces the variance of a single tree. \emph{Cons}: slower, loses interpretability.
+\item[Random Forest] Bagging plus a random subset of features at each split, which makes the trees more diverse. \emph{Pros}: usually the strongest tree ensemble. \emph{Cons}: same as bagging.
+\end{description}
+
+\subsection{Hyperparameter tuning}
+Each model was tuned with \texttt{GridSearchCV} (5 stratified folds, scoring = macro-F1, \texttt{n\_jobs=-1}). The grids were:
+\begin{itemize}
+\item Logistic: $C\in\{0.1,1,10\}$, class weight $\in\{$none, balanced$\}$.
+\item LDA: SVD components $\in\{50,100,200\}$.
+\item SVC: kernel $\in\{$linear, rbf$\}$, $C\in\{0.1,1,10\}$, class weight.
+\item MLP: hidden layers $\in\{(64),(128),(128,64)\}$, $\alpha\in\{10^{-4},10^{-2}\}$.
+\item Tree: depth $\in\{5,10,20,\text{none}\}$, min samples per leaf $\in\{1,5,10\}$, criterion $\in\{$gini, entropy$\}$, class weight.
+\item Bagging: trees $\in\{50,100\}$, max samples $\in\{0.7,1.0\}$.
+\item Random Forest: trees $\in\{100,300\}$, depth $\in\{\text{none},30\}$, max features $\in\{\sqrt{p},\log_2 p\}$, class weight.
+\end{itemize}
+Only the \texttt{.fit()} call was timed, on a laptop with an Intel Core Ultra 9 185H CPU and 32\,GB of RAM.
+
+\subsection{Model evaluation}
+\begin{table}[H]\centering
+\caption{Validation results (sorted by validation macro-F1). Baseline: accuracy 0.448, macro-F1 0.124.}\label{tab:val}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccrl}\toprule
+Model & CV F1 & Val. acc. & Val. F1 & Fit (s) & Best parameters\\\midrule
+SVC & 0.578 & 0.739 & \textbf{0.677} & 0.7 & $C=1$, balanced, linear kernel\\
+Logistic Regression & 0.568 & 0.739 & \textbf{0.677} & 16.0 & $C=10$, balanced\\
+Neural Network (MLP) & 0.566 & 0.739 & 0.635 & 30.2 & (128), $\alpha=10^{-4}$\\
+LDA (on SVD) & 0.562 & 0.716 & 0.606 & 4.2 & 200 components\\
+Random Forest & 0.546 & 0.701 & 0.507 & 6.5 & balanced subsample, \dots\\
+Bagged Trees & 0.497 & 0.642 & 0.461 & 2.4 & 50 trees, max samples 1.0\\
+Decision Tree & 0.519 & 0.590 & 0.418 & 1.7 & gini, \dots\\\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{04_model_comparison.png}
+\caption{Validation scores per model with the baselines (dashed lines), and grid-search training time.}\label{fig:comp}
+\end{figure}
+
+%=====================================================================
+\section{Model Selection and Conclusions}
+\subsection{Model selection}
+\textbf{Selected model: Support Vector Classifier} with $C=1$, balanced class weights and a linear kernel. It tied with logistic regression for the best validation macro-F1 (0.677), had the best cross-validation score (0.578) and was more than 20 times faster to tune (0.7 s vs 16.0 s). It was refit on train + validation and evaluated once on the test set:
+
+\begin{table}[H]\centering
+\caption{Test results of the selected model (SVC).}\label{tab:test}
+\begin{tabular}{lccc r}\toprule
+Category & Precision & Recall & F1 & Support\\\midrule
+Terminales de juego & 0.738 & 0.800 & 0.768 & 60\\
+Amabilidad del personal & 0.703 & 0.722 & 0.712 & 36\\
+Instalaciones y servicios & 0.692 & 0.692 & 0.692 & 13\\
+Alimentos y bebidas & 0.529 & 0.529 & 0.529 & 17\\
+Promociones & 0.500 & 0.125 & 0.200 & 8\\\midrule
+\textbf{Accuracy} & & & \textbf{0.694} & 134\\
+\textbf{Macro average} & 0.633 & 0.574 & \textbf{0.580} & 134\\\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]\centering
+\includegraphics[width=0.6\linewidth]{05_confusion_matrix_test.png}
+\caption{Confusion matrix of the selected model on the test set.}\label{fig:cm}
+\end{figure}
+
+For reference, test macro-F1 for the other models (each trained on the training set only): logistic regression 0.499, random forest 0.488, LDA 0.463, MLP 0.433, bagged trees 0.358, decision tree 0.331. The ranking was decided on validation, not on these numbers.
+
+\subsection{Metrics interpretation}
+\begin{itemize}
+\item \textbf{Every model beats the baseline}, and the selected model multiplies the baseline's macro-F1 by almost 5 (0.58 vs 0.12). The text does carry the category.
+\item \textbf{Linear models win on text.} SVC, logistic regression, the MLP and LDA lead; the tree family trails. TF-IDF creates thousands of sparse columns, and a tree splits on one word at a time, so each split sees very little data. Bagging and random forest improve on the single tree (0.42 $\to$ 0.46 $\to$ 0.51), as the variance-reduction argument predicts, but they cannot close the gap.
+\item \textbf{The large classes work; Promociones does not.} F1 is 0.69--0.77 for Terminales, Amabilidad and Instalaciones, but only 0.20 for Promociones (8 test reports). Its precision is acceptable (0.50), but the model rarely predicts it. These reports share vocabulary such as prizes and amounts Terminales de juego, which absorbs 7 of the 8 test reports (Figure~\ref{fig:cm}).
+\item \textbf{Small-sample variance.} Validation and test each hold 134 reports, so one or two reports change a class's F1 noticeably. For example, logistic regression dropped from 0.68 on validation to 0.50 on test. The cross-validation scores (0.50--0.58) are the more stable estimate.
+\item \textbf{Interpretability.} Logistic-regression weights (Figure~\ref{fig:words}) show the words that push a report into each category. The client can use them to check that the model makes business sense.
+\end{itemize}
+
+\begin{figure}[H]\centering
+\includegraphics[width=\linewidth]{06_top_words.png}
+\caption{Top words per category (logistic regression coefficients).}\label{fig:words}
+\end{figure}
+
+\subsection{Conclusion}
+For short, informal customer reports, a simple linear model on TF-IDF features is the right choice. It is the most accurate, the fastest and the most explainable of the models tried, while trees and their ensembles are poorly suited to sparse text. The selected SVC reaches accuracy 0.69 and macro-F1 0.58 on unseen data. That is good enough to \emph{suggest} the category for the three large classes in production, with human review, but not yet to replace the label entirely, especially for promotions.
+
+\textbf{Limitations}: few reports, strong imbalance, labels chosen by customers (noisy), and a small test set.
+\textbf{Next steps}: (1) collect more labeled reports as the client grows and have staff correct the labels; (2) try sentence embeddings from a pretrained multilingual model, which capture synonyms that TF-IDF misses; (3) revisit the 31 fine topics in my thesis.
+
+\textbf{Personal impression}: the most useful finding was that the simplest model won. Most of the gain came from framing the problem correctly, with the client's categories, macro-F1 and stratification, rather than from a complex algorithm.
+
+\end{document}
